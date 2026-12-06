@@ -593,6 +593,8 @@ PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe
 # Then follow the tap calibration portion of this guide: https://www.klipper3d.org/Eddy_Probe.html#tap-calibration
 ```
 
+Calibrate again after changing the build sheet: the saved table belongs to the sheet it was made on. On one Zero, a table made on the stock PEI read 2.0 mm of Z travel as 1.78 mm on another sheet.
+
 Keep coordinates within Sovol Zero bed bounds.
 
 If you hit:
@@ -614,6 +616,8 @@ Then restart Klipper and/or the system.
 >
 > If `reg_drive_current` is `15`, you may need `16`.
 > At `15`, you may see: `Error during homing probe: Trigger analog error: RAW_RANGE`.
+>
+> RAW_RANGE is mainline's raw limit for homing and taps (`MAX_VALID_RAW_VALUE` in `probe_eddy_current.py`). With `max_sensor_hz` at 6000000 or less the LDC1612 input divider is 2 and the limit is 6.0 MHz; some Zero coils read 6.03-6.07 MHz near the plate. `max_sensor_hz: 6500000` makes it divider 3 and 9.0 MHz. The frequency-height table is in Hz, so it stays valid; set `tap_threshold` again, since the divider changes the noise per sample.
 >
 > If you change to `16`, run:
 >
