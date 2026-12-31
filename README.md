@@ -45,12 +45,31 @@ Special thanks to Leoboi420, Teapot-Apple, matt73210, Atomique13, J&B, jedi 2^10
 1. Back up your stock eMMC and any current configs/data.
 
 2. Flash Armbian to the 32GB eMMC using Armbian Imager:
+
+
+**NOTE: As of the kernels from 6.18.68 onward, can0 is broken in Armbian, so note the following:**
+```
+1. Use the stable image, not one with trunk in the name
+
+2. After first login and before any apt upgrade:
+
+sudo apt-mark hold linux-image-current-sunxi64 linux-dtb-current-sunxi64
+
+Now, continue on as usual, you'll set Up CAN later on. If can0 is missing:
+uname -r
+lsusb -d 1d50:606f
+
+If the kernel is 6.18.68 or later and lsusb prints nothing, do the rollback before flashing anything. The mainboard firmware is probably fine.
+
+Here's is the rollback: https://github.com/0dysseusRex/Rex-Sovol-Zero-Mainline/tree/master/known-issues/can-bridge-kernel-6.18.70
+Thanks to rpcyan586 and 0dysseusRex for this info!
+```
    - Manufacturer: `BTT (BIQU)`
    - Board: `BigTreeTech CB1`
    - Image: `Minimal -> Armbian <release date> Trixie CLI`
    - Then run erase + flash.
 
-3. On the newly flashed eMMC boot partition, edit `/boot/armbianEnv.txt`.
+4. On the newly flashed eMMC boot partition, edit `/boot/armbianEnv.txt`.
    - First copy your new `rootdev=UUID=...` line (example: `rootdev=UUID=938afde5-6689-4a1a-a044-680f6247d523`).
    - Replace the rest with:
 
