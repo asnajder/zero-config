@@ -9,7 +9,7 @@ IFS=$'\n\t'
 # HOST MCU (mainboard)
 # UUID: from printer.cfg -> [mcu]
 HOSTUUID=''                  # example: '4bc297a772bc'
-HOSTSERIAL='/dev/ttyACM0'    # Serial path used for USB flashing (do not change if no need)
+HOSTSERIAL='/dev/ttyACM0'    # Fallback serial path, used if no Katapult device is found under /dev/serial/by-id
 
 # TOOLHEAD MCU
 # UUID: from printer.cfg -> [mcu extruder_mcu]
@@ -123,6 +123,72 @@ start_klipper(){
     sudo service klipper start
 }
 
+# Stop if menuconfig was set up for a different board, flash address or bus.
+# flashtool.py only compares the chip. A wrong address or bus flashes fine and
+# then leaves the board unreachable without an ST-LINK.
+check_firmware(){
+    local kind="$1"
+    local config="$KLIPPER_DIR/$2"
+    local bad=0
+
+    need(){
+        grep -qE "^$1\$" "$config" && return 0
+        warn "Wrong menuconfig setting: $2"
+        bad=1
+    }
+
+    if [ "$kind" = "host" ]; then
+        need 'CONFIG_MCU="stm32h7(43|50)xx"'               'processor should be STM32H743'
+        need 'CONFIG_FLASH_APPLICATION_ADDRESS=0x8020000'  'bootloader offset should be 128KiB'
+        need 'CONFIG_CLOCK_REF_FREQ=25000000'              'clock should be 25 MHz'
+        need 'CONFIG_STM32_USBCANBUS_PA11_PA12=y'          'interface should be USB to CAN bus bridge on PA11/PA12'
+        need 'CONFIG_STM32_CMENU_CANBUS_PB8_PB9=y'         'CAN bus should be on PB8/PB9'
+        grep -qxF 'CONFIG_INITIAL_PINS="!PE11,!PB0"' "$config" \
+            || info "Startup pins are not !PE11,!PB0, so the fans may run at full speed until Klipper connects"
+    else
+        need 'CONFIG_MCU="stm32f103xe"'                    'processor should be STM32F103'
+        need 'CONFIG_FLASH_APPLICATION_ADDRESS=0x8002000'  'bootloader offset should be 8KiB'
+        need 'CONFIG_CLOCK_REF_FREQ=8000000'               'clock should be 8 MHz'
+        need 'CONFIG_STM32_MMENU_CANBUS_PB8_PB9=y'         'interface should be CAN bus on PB8/PB9'
+    fi
+    need 'CONFIG_CANBUS_FREQUENCY=1000000'                 'CAN bus speed should be 1000000'
+
+    return "$bad"
+}
+
+# Restart a CAN board into its bootloader and print the UUID it uses there.
+# Sovol's bootloader can answer on a different UUID than the running firmware.
+bootloader_uuid(){
+    local uuid="$1"
+    local nodes
+    local found
+    python3 "$KATAPULT_FLASHTOOL" -i can0 -u "$uuid" -r >&2 || return 1
+    sleep 2
+    nodes=$(python3 "$KATAPULT_FLASHTOOL" -i can0 -q) || return 1
+    echo "$nodes" >&2
+    found=$(sed -n 's/^Detected UUID: \([0-9a-fA-F]\{12\}\), Application: Katapult.*/\1/p' <<<"$nodes")
+    [ "$(grep -c . <<<"$found")" -eq 1 ] || return 1
+    echo "$found"
+}
+
+# Print the mainboard's serial device once it is in Katapult.
+host_serial(){
+    local dev
+    for dev in /dev/serial/by-id/usb-katapult_stm32h7*; do
+        [ -e "$dev" ] && { echo "$dev"; return 0; }
+    done
+    [ -e "$HOSTSERIAL" ] && { echo "$HOSTSERIAL"; return 0; }
+    return 1
+}
+
+wait_for_can0(){
+    for _ in {1..15}; do
+        ip link show can0 2>/dev/null | grep -q 'UP' && return 0
+        sleep 1
+    done
+    return 1
+}
+
 build_firmware(){
     local name="$1"
     local kconfig="$2"
@@ -155,15 +221,23 @@ build_firmware(){
 }
 
 flash_host(){
-    build_firmware "HOST" "host.mcu" || return
+    local kconfig="host.mcu"
+    build_firmware "HOST" "$kconfig" || return 0
 
     local out_bin="host_mcu_klipper.bin"
+    local serial
+
+    if ! check_firmware host "$kconfig"; then
+        warn "HOST not flashed. Nothing was written."
+        read -r -p "Press Enter to continue..." _
+        return 0
+    fi
 
     # can0 path: request bootloader over CAN first, then flash over serial
     if [ "${CAN0_AVAILABLE}" -eq 1 ]; then
         query_can_nodes
         info "Requesting Katapult bootloader for HOST over CAN (UUID=$HOSTUUID)"
-        python3 "$KATAPULT_FLASHTOOL" -i can0 -u "$HOSTUUID" -r
+        python3 "$KATAPULT_FLASHTOOL" -i can0 -u "$HOSTUUID" -r || warn "Bootloader request failed"
         info "Waiting for HOST to enumerate as USB serial..."
         sleep 5
     else
@@ -172,21 +246,32 @@ flash_host(){
     fi
 
     # Serial device should exist now (either after CAN bootloader request, or manually)
-    if [ ! -e "$HOSTSERIAL" ]; then
-        warn "HOST serial device not found: $HOSTSERIAL — is the board in bootloader mode?"
-        return
+    if ! serial=$(host_serial); then
+        warn "HOST serial device not found — is the board in bootloader mode?"
+        read -r -p "Press Enter to continue..." _
+        return 0
     fi
 
-    if ! prompt_yes_or_q "${CYAN}Type YES to flash HOST via serial ($HOSTSERIAL) (or q to cancel): ${NC}"; then
-        warn "User cancelled HOST flash"
-        return
+    if ! prompt_yes_or_q "${CYAN}Type YES to flash HOST via serial ($serial) (or q to cancel): ${NC}"; then
+        warn "User cancelled HOST flash. The board stays in its bootloader until it is flashed or power-cycled."
+        read -r -p "Press Enter to continue..." _
+        return 0
     fi
 
-    python3 "$KATAPULT_FLASHTOOL" -f "$KLIPPER_DIR/$out_bin" -d "$HOSTSERIAL"
+    if ! python3 "$KATAPULT_FLASHTOOL" -f "$KLIPPER_DIR/$out_bin" -d "$serial"; then
+        warn "HOST flash failed. Leave the power on and run HOST MCU again."
+        read -r -p "Press Enter to continue..." _
+        return 0
+    fi
     success "HOST flashed successfully"
 
-    [ "${CAN0_AVAILABLE}" -eq 1 ] && query_can_nodes
-    sleep 2
+    if wait_for_can0; then
+        CAN0_AVAILABLE=1
+        query_can_nodes || true
+    else
+        warn "can0 did not come back after 15 seconds"
+    fi
+    read -r -p "Press Enter to continue..." _
 }
 
 flash_canbus(){
@@ -194,24 +279,42 @@ flash_canbus(){
     local kconfig="$2"
     local uuid="$3"
 
-    [ -n "$uuid" ] || { warn "No UUID for ${name}, skipping"; return; }
+    [ -n "$uuid" ] || { warn "No UUID for ${name}, skipping"; return 0; }
 
-    build_firmware "$name" "$kconfig" || return
+    build_firmware "$name" "$kconfig" || return 0
 
     local out_bin="${name,,}_mcu_klipper.bin"
+    local boot_uuid
 
-    query_can_nodes
+    if ! check_firmware can "$kconfig"; then
+        warn "${name} not flashed. Nothing was written."
+        read -r -p "Press Enter to continue..." _
+        return 0
+    fi
+
+    query_can_nodes || true
 
     if ! prompt_yes_or_q "${CYAN}Type YES to flash ${name} (UUID=$uuid) over CAN (or q to cancel): ${NC}"; then
         warn "User cancelled ${name} flash"
-        return
+        return 0
     fi
 
-    python3 "$KATAPULT_FLASHTOOL" -i can0 -f "$KLIPPER_DIR/$out_bin" -u "$uuid"
-    success "${name} flashed successfully"
+    if ! boot_uuid=$(bootloader_uuid "$uuid"); then
+        warn "Expected exactly one board in Katapult, so ${name} was not flashed. Nothing was written. Power-cycle the printer before trying again."
+        read -r -p "Press Enter to continue..." _
+        return 0
+    fi
+    [ "$boot_uuid" = "$uuid" ] || info "${name} uses UUID $boot_uuid in its bootloader"
 
-    query_can_nodes
-    sleep 2
+    if ! python3 "$KATAPULT_FLASHTOOL" -i can0 -f "$KLIPPER_DIR/$out_bin" -u "$boot_uuid"; then
+        warn "${name} flash failed. Leave the power on and run ${name} MCU again."
+        read -r -p "Press Enter to continue..." _
+        return 0
+    fi
+    success "${name} flashed successfully. If its UUID changed, update printer.cfg and this script."
+
+    query_can_nodes || true
+    read -r -p "Press Enter to continue..." _
 }
 
 main_menu(){
@@ -245,7 +348,7 @@ main_menu(){
                     break ;;
                 "Query CAN nodes")
                     query_can_nodes
-                    read -r -p "Press Enter to continue..." dummy
+                    read -r -p "Press Enter to continue..." _
                     break ;;
                 "Quit")
                     info "Done"
