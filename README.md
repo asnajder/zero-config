@@ -288,6 +288,10 @@ Katapult:
 - Do not use the deployer as standalone firmware or with ST-LINK.
 - After deployer flash, immediately flash Klipper firmware.
 - `Katapult_Zero_Host_H743_128kb.bin` is intended for ST-LINK flashing.
+- The same goes for the toolhead/chamber files: `Deployer_*` for `flashtool.py`, `Katapult_*` for ST-LINK.
+
+> [!WARNING]
+> Never flash a `katapult.bin` or `Katapult_*.bin` with `flashtool.py`. It is built to sit where the bootloader goes, but `flashtool.py` writes to the slot after it. The board then restarts in a loop and doesn't come back on CAN or USB until you connect an ST-LINK. `flashtool.py` doesn't check for this.
 
 Klipper:
 - Host, toolhead and chamber Klipper binaries can be flashed via `flashtool.py`.
@@ -324,14 +328,17 @@ Mainboard Katapult `make menuconfig` reference:
 
 ```text
 STM32H743
+Build Katapult deployment application: 128KiB bootloader (SKR SE BX v2.0)
 25 MHz clock
-128KiB Application offset
 USB on PA11/PA12 [Katapult]
-Balanced Speed/Size (-O2) [Katapult]
-GPIO pins to set at micro-controller startup: !PE11,!PB0
+128KiB Application offset
+Build Optimization Override: Balanced Speed/Size (-O2) [Katapult]
+GPIO pins to set on bootloader entry: !PE11,!PB0
 ```
 
 `!PE11,!PB0` keeps aux/exhaust fans from blasting at full speed before Klipper takes control.
+
+This replaces Sovol's bootloader, so don't cut power while it runs. It can't be skipped on the mainboard: Sovol's bootloader reports an STM32H750, and `flashtool.py` refuses an STM32H743 Klipper build until it's replaced.
 
 Build and flash steps:
 
@@ -344,7 +351,7 @@ make clean
 make -j4
 ```
 
-Output: `~/katapult/out/katapult.bin`
+Output: `~/katapult/out/deployer.bin`. If that file isn't there, the deployment option is still set to `Do not build`.
 
 2. Find current UUIDs:
 
@@ -356,21 +363,24 @@ sudo service klipper stop
 3. Flash mainboard (replace UUID):
 
 ```bash
-~/katapult/scripts/flashtool.py -f ~/katapult/out/katapult.bin -u <MAINBOARD_UUID>
+~/katapult/scripts/flashtool.py -f ~/katapult/out/deployer.bin -u <MAINBOARD_UUID>
 ```
 
-4. Query again and record the changed UUID (this is your new mainboard UUID):
+4. The mainboard is now waiting in Katapult, so `can0` is gone until Klipper is flashed in the next part. Check that it shows up over USB:
 
 ```bash
-~/katapult/scripts/flashtool.py -q
+ls /dev/serial/by-id/
 ```
+
+Expected: a name starting with `usb-katapult_stm32h743xx`.
 
 Mainboard Klipper `make menuconfig` reference:
 
 ```text
+Enable extra low-level configuration options: on (the clock and GPIO lines aren't listed without it)
 STM32H743
+128KiB bootloader
 25 MHz crystal clock
-128KiB Application offset
 USB to CAN bus bridge (USB on PA11/PA12) [Klipper]
 CAN bus on PB8/PB9 [Klipper]
 GPIO pins to set at micro-controller startup: !PE11,!PB0
@@ -391,20 +401,23 @@ make -j4
 
 Output: `~/klipper/out/klipper.bin`
 
-2. Find current UUIDs:
+Check the offset before flashing. A build with the wrong one flashes without an error and then needs an ST-LINK.
 
 ```bash
-sudo service klipper stop
-~/katapult/scripts/flashtool.py -q
+grep FLASH_APPLICATION_ADDRESS ~/klipper/.config
 ```
 
-3. Flash mainboard (replace UUID):
+Expected: `CONFIG_FLASH_APPLICATION_ADDRESS=0x8020000`
+
+2. Flash mainboard, using the name from the Katapult step:
 
 ```bash
-~/katapult/scripts/flashtool.py -f ~/klipper/out/klipper.bin -u <MAINBOARD_UUID>
+~/katapult/scripts/flashtool.py -f ~/klipper/out/klipper.bin -d /dev/serial/by-id/usb-katapult_stm32h743xx_<YOUR_ID>
 ```
 
-4. Query again and record the changed UUID (this is your new mainboard UUID):
+For later updates, when the mainboard is already running Klipper, use `-u <MAINBOARD_UUID>` instead of `-d`.
+
+3. `can0` comes back after a few seconds. Query and record the changed UUID (this is your new mainboard UUID):
 
 ```bash
 ~/katapult/scripts/flashtool.py -q
@@ -420,58 +433,13 @@ Toolhead and chamber heater use the same firmware settings, and those settings a
 Credit:
 - [Vlad (vvuk)](https://github.com/vvuk/printer-configs/wiki/Kalico-on-the-Sovol-Zero)
 
-Toolhead/chamber Katapult `make menuconfig` reference:
-
-```text
-STM32F103
-8 MHz clock
-8KiB Application offset
-CAN bus on PB8/PB9
-Balanced Speed/Size (-O2) [Katapult]
-```
-
-Build and flash steps:
-
-1. Build firmware:
-
-```bash
-cd ~/katapult
-make menuconfig
-make clean
-make -j4
-```
-
-Output: `~/katapult/out/katapult.bin`
-
-2. Query UUIDs, then flash one board at a time (replace UUID each time):
-
-```bash
-sudo service klipper stop
-~/katapult/scripts/flashtool.py -q
-~/katapult/scripts/flashtool.py -f ~/katapult/out/katapult.bin -u <TOOLHEAD_OR_CHAMBER_UUID>
-~/katapult/scripts/flashtool.py -q
-```
-
-After each flash, the UUID that changes is the one you just flashed.
-
-If you lose track:
-- Power off.
-- Unplug toolhead CAN.
-- Boot and query (remaining new UUID is chamber).
-- Power off, reconnect toolhead CAN, boot and query again (newly appearing UUID is toolhead).
-
-3. Start Klipper:
-
-```bash
-sudo service klipper start
-```
-
 Toolhead/chamber Klipper `make menuconfig` reference:
 
 ```text
+Enable extra low-level configuration options: on (PB8/PB9 isn't listed without it)
 STM32F103
+8KiB bootloader
 8 MHz clock
-8KiB Application offset
 CAN bus on PB8/PB9
 ```
 
@@ -488,12 +456,27 @@ make -j4
 
 Output: `~/klipper/out/klipper.bin`
 
-2. Query UUIDs, then flash one board at a time (replace UUID each time):
+Check the offset before flashing. A build with the wrong one flashes without an error and then needs an ST-LINK.
+
+```bash
+grep FLASH_APPLICATION_ADDRESS ~/klipper/.config
+```
+
+Expected: `CONFIG_FLASH_APPLICATION_ADDRESS=0x8002000`
+
+2. Flash one board at a time. First restart it into its bootloader:
 
 ```bash
 sudo service klipper stop
 ~/katapult/scripts/flashtool.py -q
-~/katapult/scripts/flashtool.py -f ~/klipper/out/klipper.bin -u <TOOLHEAD_OR_CHAMBER_UUID>
+~/katapult/scripts/flashtool.py -u <TOOLHEAD_OR_CHAMBER_UUID> -r
+~/katapult/scripts/flashtool.py -q
+```
+
+One line should now say `Application: Katapult`. With Sovol's bootloader that UUID can be different from the one you started with. Flash that one:
+
+```bash
+~/katapult/scripts/flashtool.py -f ~/klipper/out/klipper.bin -u <UUID_SHOWN_AS_KATAPULT>
 ~/katapult/scripts/flashtool.py -q
 ```
 
@@ -510,6 +493,30 @@ If you lose track:
 ```bash
 sudo service klipper start
 ```
+
+### Optional: replace Katapult on the toolhead or chamber
+
+Sovol already ships a working Katapult on both boards, so you can skip this. A failed write here can only be fixed with an ST-LINK on that board.
+
+Toolhead/chamber Katapult `make menuconfig` reference:
+
+```text
+STM32F103
+Build Katapult deployment application: 8KiB bootloader
+8 MHz clock
+CAN bus on PB8/PB9
+8KiB Application offset
+Build Optimization Override: Balanced Speed/Size (-O2) [Katapult]
+```
+
+```bash
+cd ~/katapult
+make menuconfig
+make clean
+make -j4
+```
+
+Output: `~/katapult/out/deployer.bin`. Flash it with the same steps as Klipper above, then flash `klipper.bin` again, since the deployer overwrites it.
 
 Credit for CAN flashing workflow:
 - [Esoterical - Getting Started](https://canbus.esoterical.online/Getting_Started.html)
