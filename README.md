@@ -45,46 +45,21 @@ Special thanks to Leoboi420, Teapot-Apple, matt73210, Atomique13, J&B, jedi 2^10
 1. Back up your stock eMMC and any current configs/data.
 
 2. Flash Armbian to the 32GB eMMC using Armbian Imager:
-
-
-**NOTE: As of the kernels from 6.18.68 onward, can0 is broken in Armbian, so note the following:**
-```
-1. Use the stable image, not one with trunk in the name
-
-2. After first login and before any apt upgrade:
-
-sudo apt-mark hold linux-image-current-sunxi64 linux-dtb-current-sunxi64
-
-Now, continue on as usual, you'll set Up CAN later on. If can0 is missing:
-uname -r
-lsusb -d 1d50:606f
-
-If the kernel is 6.18.68 or later and lsusb prints nothing, do the rollback before flashing anything. The mainboard firmware is probably fine.
-
-Here's is the rollback: https://github.com/0dysseusRex/Rex-Sovol-Zero-Mainline/tree/master/known-issues/can-bridge-kernel-6.18.70
-Thanks to rpcyan586 and 0dysseusRex for this info!
-```
    - Manufacturer: `BTT (BIQU)`
    - Board: `BigTreeTech CB1`
-   - Image: `Minimal -> Armbian <release date> Trixie CLI`
+   - Image: `Minimal -> Armbian <release date> Trixie CLI`. Use the stable image, not one with `trunk` in the name.
    - Then run erase + flash.
 
-4. On the newly flashed eMMC boot partition, edit `/boot/armbianEnv.txt`.
-   - First copy your new `rootdev=UUID=...` line (example: `rootdev=UUID=938afde5-6689-4a1a-a044-680f6247d523`).
-   - Replace the rest with:
+3. On the newly flashed eMMC boot partition, edit one line in `/boot/armbianEnv.txt` and leave the rest as Armbian wrote it:
 
 ```ini
-verbosity=1
-bootlogo=false
-console=both
-disp_mode=1920x1080p60
-overlay_prefix=sun50i-h616
 fdtfile=sun50i-h616-bigtreetech-cb1-emmc.dtb
-rootdev=UUID=YOUR_COPIED_UUID_HERE
-rootfstype=ext4
-overlays=sun50i-h6-uart3 sun50i-h616-ws2812 sun50i-h616-spidev1_1
-usbstoragequirks=0x2537:0x1066:u,0x2537:0x1068:u
 ```
+
+> [!IMPORTANT]
+> Don't replace the `overlays=` line. On kernel 7.3 and later it reads `overlays=usb-otg-host`, which turns on the USB port the mainboard is wired to. Without it there is no `can0`.
+>
+> Earlier versions of this guide had `overlays=sun50i-h6-uart3 sun50i-h616-ws2812 sun50i-h616-spidev1_1`. `sun50i-h6-uart3` is for a different chip and can't be applied here, and Armbian's boot script drops every overlay when one fails. If you have that line on kernel 7.3 or later, change the whole line to `overlays=usb-otg-host`. Adding `usb-otg-host` to the end of it does not work.
 
 You can also expand the partition now if you have another Linux host:
 
@@ -105,6 +80,12 @@ If you plan to use Wi-Fi, do not configure it during first-login prompts. Choose
 
 ```bash
 sudo armbian-config
+```
+
+Before any `apt upgrade`, hold the kernel so an update can't change it under a working printer:
+
+```bash
+sudo apt-mark hold linux-image-current-sunxi64 linux-dtb-current-sunxi64
 ```
 
 5. Mask network wait-online to avoid boot delays (reference: [Rappetor issue comment](https://github.com/Rappetor/Sovol-SV08-Mainline/issues/229#issuecomment-3765616568)):
@@ -276,6 +257,20 @@ CANBus UUID Query Complete
 ```
 
 If you do not see your devices, revisit the CAN setup and power-cycle sequence.
+
+If `can0` doesn't exist at all, check this before flashing anything. The mainboard firmware is probably fine.
+
+```bash
+uname -r
+lsusb -d 1d50:606f
+grep overlays /boot/armbianEnv.txt
+```
+
+- `lsusb` prints a line: the mainboard is connected, so go back over steps 1 to 4.
+- `lsusb` prints nothing, kernel 7.3 or later: the line in `/boot/armbianEnv.txt` should be exactly `overlays=usb-otg-host`. Fix it and reboot.
+- `lsusb` prints nothing, kernel 6.18.68 or a later 6.18: that overlay doesn't exist for these kernels. Use [0dysseusRex's rollback](https://github.com/0dysseusRex/Rex-Sovol-Zero-Mainline/tree/master/known-issues/can-bridge-kernel-6.18.70).
+
+Thanks to rpcyan586 and 0dysseusRex for this info!
 
 ---
 
