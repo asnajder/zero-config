@@ -649,7 +649,19 @@ Then restart Klipper and/or the system.
 >
 > Do not home after only changing `reg_drive_current` without recalibrating first, or the toolhead can crash into the bed.
 
-6. Run final tuning (`PID`, `SHAPER_CALIBRATE`, etc.).
+6. Run final tuning. `printer.cfg` has no saved calibration, and its PID values are Sovol's, so measure your own:
+
+```gcode
+PID_CALIBRATE HEATER=extruder TARGET=250
+SAVE_CONFIG
+PID_CALIBRATE HEATER=heater_bed TARGET=100
+SAVE_CONFIG
+G28
+SHAPER_CALIBRATE
+SAVE_CONFIG
+```
+
+Until January 2027, `printer.cfg` ended with a `SAVE_CONFIG` block from another printer: eddy table, `tap_threshold`, PID, input shaper and bed mesh. If you started from that copy, anything you haven't calibrated since is still from that printer.
 
 7. Add the fan back to your display (add this in printer.cfg):
 ```
