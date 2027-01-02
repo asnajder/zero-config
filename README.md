@@ -600,13 +600,21 @@ Use this repo's `sovol_eddy.cfg` as a baseline and keep software I2C enabled (ha
 Short-form calibration flow:
 
 ```gcode
-# Home printer (Z may fail initially, this is expected)
-SET_KINEMATIC_POSITION X=96 Y=76.2 Z=20
+# Home X and Y and move to the middle. Z can't home until the eddy is calibrated.
+G28 X Y
+G90
+G0 X96 Y76.2 F6000
+# This doesn't move anything, it only tells Klipper where the head is, so set Z only
+SET_KINEMATIC_POSITION Z=20
 # Move to a safe manual height if needed
 LDC_CALIBRATE_DRIVE_CURRENT CHIP=my_eddy_probe
-# SAVE_CONFIG after current is found (mine was 16)
-# Reboot, then:
-SET_KINEMATIC_POSITION X=96 Y=76.2 Z=20
+# Put the number it reports in sovol_eddy.cfg as reg_drive_current (mine was 16).
+# Don't SAVE_CONFIG here, it fails because that file already sets it.
+# RESTART, then the same again:
+G28 X Y
+G90
+G0 X96 Y76.2 F6000
+SET_KINEMATIC_POSITION Z=20
 PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe
 # the above command has you do a paper test, I find it's best to do at the bed temp you print at, at least
 # Then follow the tap calibration portion of this guide: https://www.klipper3d.org/Eddy_Probe.html#tap-calibration
@@ -641,13 +649,16 @@ Then restart Klipper and/or the system.
 > If you change to `16`, run:
 >
 > ```gcode
-> SET_KINEMATIC_POSITION X=96 Y=76.2 Z=2
+> G28 X Y
+> G90
+> G0 X96 Y76.2 F6000
+> SET_KINEMATIC_POSITION Z=20
 > PROBE_EDDY_CURRENT_CALIBRATE CHIP=my_eddy_probe
 > ```
 >
 > Then redo paper test and set `tap_threshold` again.
 >
-> Do not home after only changing `reg_drive_current` without recalibrating first, or the toolhead can crash into the bed.
+> Do not home Z after only changing `reg_drive_current` without recalibrating first, or the toolhead can crash into the bed. `G28 X Y` is fine.
 
 6. Run final tuning (`PID`, `SHAPER_CALIBRATE`, etc.).
 
