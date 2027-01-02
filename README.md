@@ -608,8 +608,9 @@ G0 X96 Y76.2 F6000
 SET_KINEMATIC_POSITION Z=20
 # Move to a safe manual height if needed
 LDC_CALIBRATE_DRIVE_CURRENT CHIP=my_eddy_probe
-# SAVE_CONFIG after current is found (mine was 16)
-# Reboot, then the same again:
+# Put the number it reports in sovol_eddy.cfg as reg_drive_current (mine was 16).
+# Don't SAVE_CONFIG here, it fails because that file already sets it.
+# RESTART, then the same again:
 G28 X Y
 G90
 G0 X96 Y76.2 F6000
